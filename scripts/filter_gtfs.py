@@ -31,6 +31,9 @@ from collections import defaultdict
 # Some stop_times/shapes rows exceed the default field limit on certain platforms.
 csv.field_size_limit(min(sys.maxsize, 2**31 - 1))
 
+# The trips.txt columns the bundle uses; the rest (block, wheelchair, ...) would only cost memory.
+TRIP_COLUMNS = ("trip_id", "route_id", "trip_headsign", "direction_id", "shape_id", "service_id")
+
 # Cap on trips examined per route/direction when picking a representative stop pattern.
 CANDIDATES_PER_PATTERN = 30
 
@@ -120,24 +123,32 @@ def scan_stop_times(gtfs_dir, trip_route, trip_direction, route_short_names, can
     trip_index = {trip_id: i for i, trip_id in enumerate(trip_route)}
     stop_schedule = defaultdict(lambda: (array("I"), array("I")))
 
-    for row in stream_csv(f"{gtfs_dir}/stop_times.txt"):
-        trip_id = row["trip_id"]
-        route_id = trip_route.get(trip_id)
-        if route_id is None:
-            continue
-        stop_id = row["stop_id"]
-        served_stop_ids.add(stop_id)
-        short_name = route_short_names.get(route_id)
-        if short_name:
-            stop_routes[stop_id].add(short_name)
-        if trip_id in candidates:
-            candidate_sequences[trip_id].append((int(row["stop_sequence"]), stop_id))
-        if collect_schedule:
-            time_str = row.get("arrival_time") or row.get("departure_time")
-            if time_str:
-                trips_at, secs_at = stop_schedule[stop_id]
-                trips_at.append(trip_index[trip_id])
-                secs_at.append(parse_gtfs_time(time_str))
+    # csv.reader + column positions, not DictReader: this file has ~8.7M rows and a dict per row was
+    # most of the filter's CPU time.
+    with open(f"{gtfs_dir}/stop_times.txt", newline="", encoding="utf-8-sig") as f:
+        reader = csv.reader(f)
+        header = next(reader)
+        col = {name: i for i, name in enumerate(header)}
+        i_trip, i_stop, i_seq = col["trip_id"], col["stop_id"], col["stop_sequence"]
+        i_arr, i_dep = col.get("arrival_time"), col.get("departure_time")
+        for row in reader:
+            trip_id = row[i_trip]
+            route_id = trip_route.get(trip_id)
+            if route_id is None:
+                continue
+            stop_id = row[i_stop]
+            served_stop_ids.add(stop_id)
+            short_name = route_short_names.get(route_id)
+            if short_name:
+                stop_routes[stop_id].add(short_name)
+            if trip_id in candidates:
+                candidate_sequences[trip_id].append((int(row[i_seq]), stop_id))
+            if collect_schedule:
+                time_str = (row[i_arr] if i_arr is not None else "") or (row[i_dep] if i_dep is not None else "")
+                if time_str:
+                    trips_at, secs_at = stop_schedule[stop_id]
+                    trips_at.append(trip_index[trip_id])
+                    secs_at.append(parse_gtfs_time(time_str))
 
     patterns = defaultdict(dict)
     for trip_id, stops in candidate_sequences.items():
@@ -156,14 +167,19 @@ def collect_shapes(gtfs_dir, wanted_shape_ids):
     # Per shape, three parallel arrays (sequence, lat, lon): ~20 bytes a point instead of a tuple of
     # three boxed numbers, which was most of the filter's peak memory on the full feed.
     points = defaultdict(lambda: (array("I"), array("d"), array("d")))
-    for row in stream_csv(f"{gtfs_dir}/shapes.txt"):
-        shape_id = row["shape_id"]
-        if shape_id not in wanted_shape_ids:
-            continue
-        seqs, lats, lons = points[shape_id]
-        seqs.append(int(row["shape_pt_sequence"]))
-        lats.append(float(row["shape_pt_lat"]))
-        lons.append(float(row["shape_pt_lon"]))
+    with open(f"{gtfs_dir}/shapes.txt", newline="", encoding="utf-8-sig") as f:
+        reader = csv.reader(f)
+        header = next(reader)
+        col = {name: i for i, name in enumerate(header)}
+        i_id, i_seq, i_lat, i_lon = col["shape_id"], col["shape_pt_sequence"], col["shape_pt_lat"], col["shape_pt_lon"]
+        for row in reader:
+            shape_id = row[i_id]
+            if shape_id not in wanted_shape_ids:
+                continue
+            seqs, lats, lons = points[shape_id]
+            seqs.append(int(row[i_seq]))
+            lats.append(float(row[i_lat]))
+            lons.append(float(row[i_lon]))
     shapes = {}
     for shape_id, (seqs, lats, lons) in points.items():
         order = sorted(range(len(seqs)), key=lambda i: (seqs[i], lats[i], lons[i]))
@@ -174,8 +190,11 @@ def collect_shapes(gtfs_dir, wanted_shape_ids):
 def write_bundle(f, bundle, stop_schedule, trip_ids):
     """Writes the bundle with stopSchedule last, one stop at a time, so the ~8M calls are never all
     held as JSON-ready dicts. Calls are sorted by time (stable, so file order breaks ties)."""
-    head = json.dumps(bundle, ensure_ascii=False, separators=(",", ":"))
-    f.write(head[:-1] + ',"stopSchedule":{')
+    # Section by section, so no single string holds the whole bundle (same bytes as one json.dumps).
+    f.write("{")
+    for key, value in bundle.items():
+        f.write(f'{json.dumps(key)}:{json.dumps(value, ensure_ascii=False, separators=(",", ":"))},')
+    f.write('"stopSchedule":{')
     trip_json = [json.dumps(trip_id, ensure_ascii=False) for trip_id in trip_ids]
     for n, (stop_id, (trips_at, secs_at)) in enumerate(stop_schedule.items()):
         order = sorted(range(len(secs_at)), key=secs_at.__getitem__)
@@ -210,7 +229,13 @@ def main():
         for r in routes
     }
 
-    trips = [r for r in read_csv(f"{args.gtfs_dir}/trips.txt") if r["route_id"] in route_ids]
+    # Every column but trip_id repeats heavily (240k trips share a few hundred routes/services/shapes),
+    # so interning keeps one copy of each string instead of one per trip.
+    trips = [
+        {k: (r[k] if k == "trip_id" else sys.intern(r[k])) for k in TRIP_COLUMNS if k in r}
+        for r in stream_csv(f"{args.gtfs_dir}/trips.txt")
+        if r["route_id"] in route_ids
+    ]
     trip_route = {r["trip_id"]: r["route_id"] for r in trips}
     trip_direction = {r["trip_id"]: r.get("direction_id") or "0" for r in trips}
 
