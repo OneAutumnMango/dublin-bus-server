@@ -46,8 +46,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 if (( CHECK_ONLY )); then
-  [[ -s "$OUT_FILE" ]] && ok "$(python3 -c "import json;print(len(json.load(open('$OUT_FILE'))['stops']))" 2>/dev/null || echo '?') stops in $OUT_FILE" \
-    || { echo "missing: $OUT_FILE"; exit 1; }
+  # Look at the header only: parsing the whole bundle with json.load needs ~3GB of RAM.
+  [[ -s "$OUT_FILE" ]] && head -c 12 "$OUT_FILE" | grep -q '^{"version"' \
+    && ok "$(du -h "$OUT_FILE" | cut -f1) bundle in $OUT_FILE" \
+    || { echo "missing or not a bundle: $OUT_FILE"; exit 1; }
   exit 0
 fi
 
@@ -64,12 +66,16 @@ info "Extracting"
 unzip -q -o "$TMP_DIR/gtfs.zip" -d "$TMP_DIR/gtfs" \
   agency.txt routes.txt trips.txt stop_times.txt stops.txt shapes.txt \
   calendar.txt calendar_dates.txt
+rm -f "$TMP_DIR/gtfs.zip"  # no longer needed; frees ~120MB of temp space (and page cache)
 
 info "Filtering to $AGENCY_NAME_PATTERN (this reads ~700MB, give it a minute)"
 mkdir -p "$(dirname "$OUT_FILE")"
-python3 "$REPO_ROOT/scripts/filter_gtfs.py" \
-  "$TMP_DIR/gtfs" "$OUT_FILE" "$AGENCY_NAME_PATTERN" "${FILTER_FLAGS[@]+"${FILTER_FLAGS[@]}"}"
+# nice: when the server runs this itself, live requests should win over the filter for CPU.
+summary="$(nice -n 10 python3 "$REPO_ROOT/scripts/filter_gtfs.py" \
+  "$TMP_DIR/gtfs" "$OUT_FILE" "$AGENCY_NAME_PATTERN" "${FILTER_FLAGS[@]+"${FILTER_FLAGS[@]}"}")"
+echo "$summary"
 
-count="$(python3 -c "import json;print(len(json.load(open('$OUT_FILE'))['stops']))")"
-(( count > 0 )) || die "filter produced no stops - check AGENCY_NAME_PATTERN against $TMP_DIR/gtfs/agency.txt"
+# The filter reports what it wrote ("stops=N ..."); re-parsing the ~300MB bundle here would cost ~3GB of RAM.
+count="$(sed -n 's/^stops=\([0-9][0-9]*\) .*/\1/p' <<<"$summary")"
+(( ${count:-0} > 0 )) || die "filter produced no stops - check AGENCY_NAME_PATTERN against $TMP_DIR/gtfs/agency.txt"
 ok "wrote $(du -h "$OUT_FILE" | cut -f1) to $OUT_FILE"
