@@ -14,7 +14,11 @@ data class FeedSnapshot(
  * The backlog is what makes historical queries (such as a vehicle's recent track) possible
  * without any database; [historyDepth] trades memory for how far back those can look.
  */
-class FeedStore(val historyDepth: Int) {
+class FeedStore(
+    val historyDepth: Int,
+    /** Feeds that keep the full backlog; the others keep only their latest snapshot (a TripUpdates snapshot is tens of MB). */
+    private val backlogKinds: Set<FeedKind> = FeedKind.entries.toSet(),
+) {
     init {
         require(historyDepth >= 1) { "historyDepth must be at least 1" }
     }
@@ -26,7 +30,8 @@ class FeedStore(val historyDepth: Int) {
         synchronized(lock) {
             val deque = snapshots.getOrPut(kind) { ArrayDeque() }
             deque.addLast(FeedSnapshot(kind, fetchedAtEpochMs, feed))
-            while (deque.size > historyDepth) {
+            val keep = if (kind in backlogKinds) historyDepth else 1
+            while (deque.size > keep) {
                 deque.removeFirst()
             }
         }

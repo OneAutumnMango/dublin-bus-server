@@ -22,6 +22,19 @@ class FeedStoreTest {
     }
 
     @Test
+    fun `a feed outside backlogKinds keeps only its latest snapshot`() {
+        val store = FeedStore(historyDepth = 3, backlogKinds = setOf(FeedKind.VEHICLES))
+        repeat(5) {
+            store.record(FeedKind.TRIP_UPDATES, feed("e$it"), fetchedAtEpochMs = it.toLong())
+            store.record(FeedKind.VEHICLES, feed("v$it"), fetchedAtEpochMs = it.toLong())
+        }
+
+        assertEquals(listOf("e4"), store.history(FeedKind.TRIP_UPDATES).map { it.feed.getEntity(0).id })
+        assertEquals(listOf("v2", "v3", "v4"), store.history(FeedKind.VEHICLES).map { it.feed.getEntity(0).id })
+        assertEquals("e4", store.latest(FeedKind.TRIP_UPDATES)?.feed?.getEntity(0)?.id)
+    }
+
+    @Test
     fun `history is returned oldest first`() {
         val store = FeedStore(historyDepth = 5)
         repeat(3) { store.record(FeedKind.TRIP_UPDATES, feed("e$it"), fetchedAtEpochMs = it.toLong()) }

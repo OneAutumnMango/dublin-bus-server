@@ -27,7 +27,8 @@ class AppServices(
             notifier: NtfyNotifier = NtfyNotifier(null, NtfyLevel.OFF),
             refreshScriptPath: String = DEFAULT_SCRIPT_PATH,
         ): AppServices {
-            val store = FeedStore(config.historyDepth)
+            // Only the vehicle track reads past snapshots; arrivals and alerts use the latest of their feed.
+            val store = FeedStore(config.historyDepth, backlogKinds = setOf(FeedKind.VEHICLES))
             val vehicles = VehicleService(store, staticData)
             val refresher = StaticDataRefresher(
                 target = staticData,
