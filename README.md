@@ -197,6 +197,14 @@ The server re-runs this same pipeline on its own every `GTFS_REFRESH_INTERVAL_HO
 24, counted from the bundle file's age, so restarts don't delay it) and hot-swaps the result in, so this self-heals without a restart. It also refreshes early when the live feed has trips the bundle doesn't know for 5 polls in a row (at least `GTFS_MISMATCH_PERCENT` of 100+ trip updates; at most once per 6 hours); `/v1/status` shows `unmatchedTripUpdates` and `lastStaticRefreshEpochMs`. A failed refresh just
 logs (and pushes a `warn`-level alert if `NTFY_URL` is set) and keeps serving the old bundle.
 
+### Running on a Raspberry Pi
+
+A refresh unpacks ~700 MB of temporary files. On an SD card those small random reads and writes saturate the
+disk (iowait ~97%) and the whole Pi, including ssh, stops responding, even with plenty of free RAM. Put the temp
+files and the bundle on an SSD: mount it (say at `/mnt/ssd`) and give the container `- /mnt/ssd/dbus/tmp:/tmp` and
+`- /mnt/ssd/dbus/gtfs-data:/data` as volumes (owned by the container's user, 1000:1000 in the example compose file).
+If you add a swap file, put it on the SSD too (`CONF_SWAPFILE` in `/etc/dphys-swapfile`).
+
 ### Forcing a refresh
 
 ```
