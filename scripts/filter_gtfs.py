@@ -25,6 +25,7 @@ import json
 import os
 import re
 import sys
+from array import array
 from collections import defaultdict
 
 # Some stop_times/shapes rows exceed the default field limit on certain platforms.
@@ -114,7 +115,10 @@ def scan_stop_times(gtfs_dir, trip_route, trip_direction, route_short_names, can
     served_stop_ids = set()
     stop_routes = defaultdict(set)
     candidate_sequences = defaultdict(list)
-    stop_schedule = defaultdict(list)
+    # Per stop, two parallel unsigned-int arrays (trip index, seconds): ~8 bytes a call instead of a
+    # tuple plus a fresh trip-id string per call, which cost >1 GB on the full feed.
+    trip_index = {trip_id: i for i, trip_id in enumerate(trip_route)}
+    stop_schedule = defaultdict(lambda: (array("I"), array("I")))
 
     for row in stream_csv(f"{gtfs_dir}/stop_times.txt"):
         trip_id = row["trip_id"]
@@ -131,7 +135,9 @@ def scan_stop_times(gtfs_dir, trip_route, trip_direction, route_short_names, can
         if collect_schedule:
             time_str = row.get("arrival_time") or row.get("departure_time")
             if time_str:
-                stop_schedule[stop_id].append((trip_id, parse_gtfs_time(time_str)))
+                trips_at, secs_at = stop_schedule[stop_id]
+                trips_at.append(trip_index[trip_id])
+                secs_at.append(parse_gtfs_time(time_str))
 
     patterns = defaultdict(dict)
     for trip_id, stops in candidate_sequences.items():
@@ -143,10 +149,7 @@ def scan_stop_times(gtfs_dir, trip_route, trip_direction, route_short_names, can
         if existing is None or len(ordered) > len(existing):
             patterns[route_id][direction] = ordered
 
-    for stop_id in stop_schedule:
-        stop_schedule[stop_id].sort(key=lambda pair: pair[1])
-
-    return served_stop_ids, stop_routes, patterns, stop_schedule
+    return served_stop_ids, stop_routes, patterns, stop_schedule, list(trip_index)
 
 
 def collect_shapes(gtfs_dir, wanted_shape_ids):
@@ -162,6 +165,19 @@ def collect_shapes(gtfs_dir, wanted_shape_ids):
         shape_id: encode_polyline([(lat, lon) for _, lat, lon in sorted(rows)])
         for shape_id, rows in points.items()
     }
+
+
+def write_bundle(f, bundle, stop_schedule, trip_ids):
+    """Writes the bundle with stopSchedule last, one stop at a time, so the ~8M calls are never all
+    held as JSON-ready dicts. Calls are sorted by time (stable, so file order breaks ties)."""
+    head = json.dumps(bundle, ensure_ascii=False, separators=(",", ":"))
+    f.write(head[:-1] + ',"stopSchedule":{')
+    trip_json = [json.dumps(trip_id, ensure_ascii=False) for trip_id in trip_ids]
+    for n, (stop_id, (trips_at, secs_at)) in enumerate(stop_schedule.items()):
+        order = sorted(range(len(secs_at)), key=secs_at.__getitem__)
+        calls = ",".join(f'{{"t":{trip_json[trips_at[i]]},"s":{secs_at[i]}}}' for i in order)
+        f.write(f'{"," if n else ""}{json.dumps(stop_id, ensure_ascii=False)}:[{calls}]')
+    f.write("}}")
 
 
 def main():
@@ -202,7 +218,7 @@ def main():
         for trip_ids in grouped.values():
             candidates.update(sorted(trip_ids)[:CANDIDATES_PER_PATTERN])
 
-    served_stop_ids, stop_routes, patterns, stop_schedule = scan_stop_times(
+    served_stop_ids, stop_routes, patterns, stop_schedule, trip_ids = scan_stop_times(
         args.gtfs_dir, trip_route, trip_direction, route_short_names, candidates, not args.no_schedule
     )
 
@@ -254,19 +270,15 @@ def main():
         "routePatterns": {route_id: dict(dirs) for route_id, dirs in patterns.items()},
         "stopRoutes": {stop_id: sorted(names) for stop_id, names in stop_routes.items()},
         "services": services,
-        "stopSchedule": {
-            stop_id: [{"t": trip_id, "s": seconds} for trip_id, seconds in calls]
-            for stop_id, calls in stop_schedule.items()
-        },
     }
 
     # Write beside the target, then rename: a crash mid-write must never leave a half-written bundle.
     tmp_file = args.out_file + ".tmp"
     with open(tmp_file, "w", encoding="utf-8") as f:
-        json.dump(bundle, f, ensure_ascii=False, separators=(",", ":"))
+        write_bundle(f, bundle, stop_schedule, trip_ids)
     os.replace(tmp_file, args.out_file)
 
-    schedule_calls = sum(len(v) for v in bundle["stopSchedule"].values())
+    schedule_calls = sum(len(trips_at) for trips_at, _ in stop_schedule.values())
     print(
         f"stops={len(stops)} routes={len(bundle['routes'])} trips={len(bundle['trips'])} "
         f"shapes={len(shapes)} patterns={len(bundle['routePatterns'])} "
