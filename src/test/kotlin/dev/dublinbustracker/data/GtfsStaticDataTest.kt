@@ -116,6 +116,14 @@ class GtfsStaticDataTest {
     }
 
     @Test
+    fun `scheduled calls of the same trip share one trip id string`() {
+        val bundle = GtfsStaticData.parse(
+            """{"version":3,"stops":[],"stopSchedule":{"s1":[{"t":"t1","s":1}],"s2":[{"t":"t1","s":2}]}}""",
+        )
+        assertTrue(bundle.scheduledCallsForStop("s1").single().tripId === bundle.scheduledCallsForStop("s2").single().tripId)
+    }
+
+    @Test
     fun `a service is active on its weekly pattern within its date range`() {
         val bundle = GtfsStaticData.parse(
             """{"version":3,"stops":[],

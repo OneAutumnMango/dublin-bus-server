@@ -6,8 +6,13 @@ import dev.dublinbustracker.core.Route
 import dev.dublinbustracker.core.Stop
 import dev.dublinbustracker.core.Trip
 import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromStream
 import java.io.InputStream
@@ -59,6 +64,13 @@ private data class BundleDto(
     val stopSchedule: Map<String, List<ScheduledCall>> = emptyMap(),
 )
 
+/** Millions of scheduled calls share a few hundred thousand trip ids; one String per id, not one per call. */
+internal object InternedString : KSerializer<String> {
+    override val descriptor = PrimitiveSerialDescriptor("InternedString", PrimitiveKind.STRING)
+    override fun serialize(encoder: Encoder, value: String) = encoder.encodeString(value)
+    override fun deserialize(decoder: Decoder): String = decoder.decodeString().intern()
+}
+
 /**
  * A trip's scheduled time at a stop. GTFS allows seconds-since-midnight past 24h for a trip
  * that runs into the next calendar day but is still counted under the previous service day.
@@ -66,7 +78,7 @@ private data class BundleDto(
 @Serializable
 data class ScheduledCall(
     // Short field names: this is by far the highest-cardinality part of the bundle.
-    @SerialName("t") val tripId: String,
+    @SerialName("t") @Serializable(with = InternedString::class) val tripId: String,
     @SerialName("s") val arrivalSecondsSinceMidnight: Int,
 )
 
