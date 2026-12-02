@@ -181,7 +181,7 @@ curl "localhost:8080/v1/vehicles/226/history"    # where one has been
 
 ## Static GTFS bundle
 
-Memory: the bundle is parsed into millions of objects, and a refresh briefly holds the old and new bundles together, so size the container's RAM for two copies (the JVM may use 75% of it by default, see `JAVA_OPTS`).
+Memory: the bundle is parsed into millions of objects, and a refresh briefly holds the old and new bundles together, so size the container's RAM for two copies (the JVM may use 75% of it by default, see `JAVA_OPTS`). The filter script itself peaks at roughly 650 MB on the full feed; the loaded bundle is a few hundred MB of heap. (Measured on a desktop, so treat these as ballpark figures for a Pi.) Check with `python3 -m unittest scripts/test_filter_gtfs.py` after touching the filter.
 
 `scripts/fetch-gtfs-data.sh` downloads the ~700MB static GTFS zip and filters it to the bundled
 agencies (see `GTFS_AGENCY_PATTERN`), producing a JSON bundle of roughly 230MB (about 210MB of it the per-stop timetable). `shapes.txt` and `stop_times.txt` dominate that zip,

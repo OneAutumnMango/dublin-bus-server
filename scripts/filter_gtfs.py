@@ -153,18 +153,22 @@ def scan_stop_times(gtfs_dir, trip_route, trip_direction, route_short_names, can
 
 
 def collect_shapes(gtfs_dir, wanted_shape_ids):
-    points = defaultdict(list)
+    # Per shape, three parallel arrays (sequence, lat, lon): ~20 bytes a point instead of a tuple of
+    # three boxed numbers, which was most of the filter's peak memory on the full feed.
+    points = defaultdict(lambda: (array("I"), array("d"), array("d")))
     for row in stream_csv(f"{gtfs_dir}/shapes.txt"):
         shape_id = row["shape_id"]
         if shape_id not in wanted_shape_ids:
             continue
-        points[shape_id].append(
-            (int(row["shape_pt_sequence"]), float(row["shape_pt_lat"]), float(row["shape_pt_lon"]))
-        )
-    return {
-        shape_id: encode_polyline([(lat, lon) for _, lat, lon in sorted(rows)])
-        for shape_id, rows in points.items()
-    }
+        seqs, lats, lons = points[shape_id]
+        seqs.append(int(row["shape_pt_sequence"]))
+        lats.append(float(row["shape_pt_lat"]))
+        lons.append(float(row["shape_pt_lon"]))
+    shapes = {}
+    for shape_id, (seqs, lats, lons) in points.items():
+        order = sorted(range(len(seqs)), key=lambda i: (seqs[i], lats[i], lons[i]))
+        shapes[shape_id] = encode_polyline([(lats[i], lons[i]) for i in order])
+    return shapes
 
 
 def write_bundle(f, bundle, stop_schedule, trip_ids):
