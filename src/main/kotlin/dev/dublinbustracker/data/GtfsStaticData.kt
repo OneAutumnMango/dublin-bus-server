@@ -9,6 +9,9 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.encoding.Decoder
@@ -61,7 +64,7 @@ private data class BundleDto(
     val routePatterns: Map<String, Map<String, List<String>>> = emptyMap(),
     val stopRoutes: Map<String, List<String>> = emptyMap(),
     val services: Map<String, ServiceDto> = emptyMap(),
-    val stopSchedule: Map<String, List<ScheduledCall>> = emptyMap(),
+    @Serializable(with = StopScheduleSerializer::class) val stopSchedule: Map<String, StopCalls> = emptyMap(),
 )
 
 /** Millions of scheduled calls share a few hundred thousand trip ids; one String per id, not one per call. */
@@ -82,6 +85,32 @@ data class ScheduledCall(
     @SerialName("s") val arrivalSecondsSinceMidnight: Int,
 )
 
+/**
+ * One stop's scheduled calls, held as two parallel arrays (~8 bytes a call) rather than one object
+ * per call: there are millions of them. [ScheduledCall]s are made on read, so callers see a plain list.
+ */
+class StopCalls(private val tripIds: Array<String>, private val seconds: IntArray) : AbstractList<ScheduledCall>(), RandomAccess {
+    override val size: Int get() = seconds.size
+    override fun get(index: Int) = ScheduledCall(tripIds[index], seconds[index])
+
+    /** Positions of each trip's calls, for [GtfsStaticData.scheduledCallsForTripAtStop]. */
+    internal fun positionsByTrip(): Map<String, IntArray> =
+        indices.groupBy { tripIds[it] }.mapValues { it.value.toIntArray() }
+}
+
+/** Decodes each stop's list and compacts it straight away, so only one stop's objects exist at a time. */
+internal object StopCallsSerializer : KSerializer<StopCalls> {
+    private val list = ListSerializer(ScheduledCall.serializer())
+    override val descriptor = list.descriptor
+    override fun serialize(encoder: Encoder, value: StopCalls) = list.serialize(encoder, value)
+    override fun deserialize(decoder: Decoder): StopCalls {
+        val calls = list.deserialize(decoder)
+        return StopCalls(Array(calls.size) { calls[it].tripId }, IntArray(calls.size) { calls[it].arrivalSecondsSinceMidnight })
+    }
+}
+
+internal object StopScheduleSerializer : KSerializer<Map<String, StopCalls>> by MapSerializer(String.serializer(), StopCallsSerializer)
+
 private val GTFS_DATE_FORMAT: DateTimeFormatter = DateTimeFormatter.BASIC_ISO_DATE
 
 /**
@@ -96,7 +125,7 @@ class GtfsStaticData private constructor(
     private val routePatterns: Map<String, Map<String, List<String>>>,
     private val stopRoutes: Map<String, List<String>>,
     private val services: Map<String, ServiceDto>,
-    private val stopSchedule: Map<String, List<ScheduledCall>>,
+    private val stopSchedule: Map<String, StopCalls>,
 ) {
     private val stopsById: Map<String, Stop> = stops.associateBy { it.id }
     private val stopsByCode: Map<String, Stop> = stops.associateBy { it.code }
@@ -106,7 +135,7 @@ class GtfsStaticData private constructor(
         .filter { it.shapeId.isNotEmpty() }
         .groupBy { it.routeId }
     private val decodedShapes = HashMap<String, List<LatLon>>()
-    private val callsByTripAtStop = ConcurrentHashMap<String, Map<String, List<ScheduledCall>>>()
+    private val callsByTripAtStop = ConcurrentHashMap<String, Map<String, IntArray>>()
 
     fun allStops(): List<Stop> = stops
 
@@ -150,11 +179,14 @@ class GtfsStaticData private constructor(
             ?.shapeId
 
     /** A trip's scheduled calls at this stop, sorted by time, for the "not live yet" fallback. */
-    fun scheduledCallsForStop(stopId: String): List<ScheduledCall> = stopSchedule[stopId].orEmpty()
+    fun scheduledCallsForStop(stopId: String): List<ScheduledCall> = stopSchedule[stopId] ?: emptyList()
 
     /** The same calls, grouped by trip id; built per stop on first use so a trip's lookup isn't a scan of the whole stop. */
-    fun scheduledCallsForTripAtStop(stopId: String, tripId: String): List<ScheduledCall> =
-        callsByTripAtStop.getOrPut(stopId) { scheduledCallsForStop(stopId).groupBy { it.tripId } }[tripId].orEmpty()
+    fun scheduledCallsForTripAtStop(stopId: String, tripId: String): List<ScheduledCall> {
+        val calls = stopSchedule[stopId] ?: return emptyList()
+        val positions = callsByTripAtStop.getOrPut(stopId) { calls.positionsByTrip() }[tripId] ?: return emptyList()
+        return positions.map { calls[it] }
+    }
 
     /**
      * Whether [serviceId]'s calendar runs on [date]: a per-date exception in calendar_dates.txt

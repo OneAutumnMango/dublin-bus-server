@@ -116,6 +116,18 @@ class GtfsStaticDataTest {
     }
 
     @Test
+    fun `a trip's calls at a stop are found by trip id, in time order, including repeat visits`() {
+        val bundle = GtfsStaticData.parse(
+            """{"version":3,"stops":[],"stopSchedule":{"s1":[{"t":"loop","s":100},{"t":"x","s":200},{"t":"loop","s":300}]}}""",
+        )
+        assertEquals(listOf(100, 300), bundle.scheduledCallsForTripAtStop("s1", "loop").map { it.arrivalSecondsSinceMidnight })
+        assertEquals(listOf(ScheduledCall("x", 200)), bundle.scheduledCallsForTripAtStop("s1", "x"))
+        assertEquals(emptyList(), bundle.scheduledCallsForTripAtStop("s1", "nope"))
+        assertEquals(emptyList(), bundle.scheduledCallsForTripAtStop("nostop", "loop"))
+        assertEquals(3, bundle.stats()["scheduledCalls"])
+    }
+
+    @Test
     fun `scheduled calls of the same trip share one trip id string`() {
         val bundle = GtfsStaticData.parse(
             """{"version":3,"stops":[],"stopSchedule":{"s1":[{"t":"t1","s":1}],"s2":[{"t":"t1","s":2}]}}""",
