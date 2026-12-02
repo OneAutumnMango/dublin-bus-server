@@ -21,6 +21,13 @@ data class ServerConfig(
     val gtfsRefreshIntervalHours: Long,
     /** Refresh the static bundle early when at least this percent of live trip updates have no trip in it. */
     val gtfsMismatchPercent: Int = DEFAULT_GTFS_MISMATCH_PERCENT,
+    /**
+     * How often to check whether TFI has republished the static zip, in minutes; 0 turns the check off.
+     * Off here so code building a config by hand (tests) never touches the network; [fromEnv] defaults to 15.
+     */
+    val gtfsUpdateCheckMinutes: Long = 0,
+    /** Where the static zip is downloaded from, and checked for updates. */
+    val gtfsZipUrl: String = DEFAULT_GTFS_ZIP_URL,
 ) {
     /**
      * One cycle spends `feeds.size` calls, and the pool provides `ntaApiKeys.size` calls per
@@ -46,6 +53,9 @@ data class ServerConfig(
         const val DEFAULT_HISTORY_DEPTH = 30
         const val DEFAULT_GTFS_REFRESH_INTERVAL_HOURS = 24L
         const val DEFAULT_GTFS_MISMATCH_PERCENT = 20
+        const val DEFAULT_GTFS_UPDATE_CHECK_MINUTES = 15L
+        // Also the default in scripts/fetch-gtfs-data.sh; keep the two in step.
+        const val DEFAULT_GTFS_ZIP_URL = "https://www.transportforireland.ie/transitData/Data/GTFS_Realtime.zip"
 
         fun fromEnv(rawEnv: (String) -> String? = System::getenv): ServerConfig {
             // Compose and shell wrappers routinely pass "" for unset values; treat those as absent.
@@ -86,6 +96,11 @@ data class ServerConfig(
                     it.toIntOrNull()?.takeIf { pct -> pct in 1..100 }
                         ?: error("GTFS_MISMATCH_PERCENT must be an integer from 1 to 100, got '$it'")
                 } ?: DEFAULT_GTFS_MISMATCH_PERCENT,
+                gtfsUpdateCheckMinutes = env("GTFS_UPDATE_CHECK_MINUTES")?.let {
+                    it.toLongOrNull()?.takeIf { minutes -> minutes >= 0 }
+                        ?: error("GTFS_UPDATE_CHECK_MINUTES must be 0 (off) or a positive integer, got '$it'")
+                } ?: DEFAULT_GTFS_UPDATE_CHECK_MINUTES,
+                gtfsZipUrl = env("GTFS_ZIP_URL") ?: DEFAULT_GTFS_ZIP_URL,
             )
         }
 

@@ -38,6 +38,22 @@ class ServerConfigTest {
     }
 
     @Test
+    fun `the update check is every 15 minutes by default, can be switched off, and is validated`() {
+        assertEquals(15L, config().gtfsUpdateCheckMinutes)
+        assertEquals(5L, config("GTFS_UPDATE_CHECK_MINUTES" to "5").gtfsUpdateCheckMinutes)
+        assertEquals(0L, config("GTFS_UPDATE_CHECK_MINUTES" to "0").gtfsUpdateCheckMinutes)
+        listOf("-1", "abc", "1.5").forEach { bad ->
+            assertFailsWith<IllegalStateException> { config("GTFS_UPDATE_CHECK_MINUTES" to bad) }
+        }
+    }
+
+    @Test
+    fun `the zip url defaults to TFI and can be overridden`() {
+        assertEquals(ServerConfig.DEFAULT_GTFS_ZIP_URL, config().gtfsZipUrl)
+        assertEquals("http://localhost/x.zip", config("GTFS_ZIP_URL" to "http://localhost/x.zip").gtfsZipUrl)
+    }
+
+    @Test
     fun `a second key halves the safe interval`() {
         val config = config("GTFSR_API_KEY_SECONDARY" to "nta-2")
         assertEquals(2, config.ntaApiKeys.size)

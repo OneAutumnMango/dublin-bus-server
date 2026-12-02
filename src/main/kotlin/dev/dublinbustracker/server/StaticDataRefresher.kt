@@ -49,6 +49,10 @@ class StaticDataRefresher(
     @Volatile var unmatchedTripUpdates = 0
         private set
 
+    /** Whether the most recent refresh that ran swapped in a new bundle; null until one has run. */
+    @Volatile var lastRefreshSucceeded: Boolean? = null
+        private set
+
     /** When the last refresh attempt (timer or detector) started; 0 if none yet. */
     @Volatile var lastRefreshEpochMs = 0L
         private set
@@ -104,6 +108,7 @@ class StaticDataRefresher(
     suspend fun refresh() = withContext(Dispatchers.IO) {
         if (!File(scriptPath).isFile) {
             logger.debug("{} not found; skipping static GTFS refresh", scriptPath)
+            lastRefreshSucceeded = false
             return@withContext
         }
         runCatching {
@@ -116,7 +121,9 @@ class StaticDataRefresher(
             val fresh = loadStaticData(outputPath)
             target.current = fresh
             logger.info("Refreshed static GTFS: {}", fresh.stats())
+            lastRefreshSucceeded = true
         }.onFailure { error ->
+            lastRefreshSucceeded = false
             logger.warn("Static GTFS refresh failed, keeping the current bundle: {}", error.message)
             notifier.notify(NtfyLevel.WARN, "Dublin Bus Server", "Static GTFS refresh failed: ${error.message}")
         }

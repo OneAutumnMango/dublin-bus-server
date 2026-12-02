@@ -14,7 +14,8 @@
 set -euo pipefail
 
 readonly REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-readonly GTFS_URL="https://www.transportforireland.ie/transitData/Data/GTFS_Realtime.zip"
+# Overridable (the server checks the same URL for republishes); keep the default in step with ServerConfig.
+readonly GTFS_URL="${GTFS_ZIP_URL:-https://www.transportforireland.ie/transitData/Data/GTFS_Realtime.zip}"
 OUT_FILE="${GTFS_STATIC_PATH:-$REPO_ROOT/src/main/resources/gtfs_static.json}"
 readonly AGENCY_NAME_PATTERN="${GTFS_AGENCY_PATTERN:-Dublin Bus|Bus.?Éireann|Bus.?Eireann|Go.?Ahead|LUAS|Irish Rail}"
 
@@ -60,7 +61,7 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 info "Downloading static GTFS"
-curl -fsSL --progress-bar -o "$TMP_DIR/gtfs.zip" "$GTFS_URL"
+curl -fsSL --progress-bar -D "$TMP_DIR/headers" -o "$TMP_DIR/gtfs.zip" "$GTFS_URL"
 
 info "Extracting"
 unzip -q -o "$TMP_DIR/gtfs.zip" -d "$TMP_DIR/gtfs" \
@@ -79,3 +80,13 @@ echo "$summary"
 count="$(sed -n 's/^stops=\([0-9][0-9]*\) .*/\1/p' <<<"$summary")"
 (( ${count:-0} > 0 )) || die "filter produced no stops - check AGENCY_NAME_PATTERN against $TMP_DIR/gtfs/agency.txt"
 ok "wrote $(du -h "$OUT_FILE" | cut -f1) to $OUT_FILE"
+
+# Remember which published version this bundle came from; the server compares it with the live ETag to
+# notice a republish. Taken from this download's own headers (the last block, if redirected) so a
+# republish between a check and the download cannot be missed. No ETag: drop any stale record.
+etag="$(tr -d '\r' < "$TMP_DIR/headers" | awk 'tolower($1) == "etag:" { sub(/^[^:]*: */, ""); v = $0 } END { print v }')"
+if [[ -n "$etag" ]]; then
+  printf '%s\n' "$etag" > "$OUT_FILE.etag.tmp" && mv "$OUT_FILE.etag.tmp" "$OUT_FILE.etag"
+else
+  rm -f "$OUT_FILE.etag"
+fi

@@ -65,6 +65,8 @@ All configuration is environment variables (see `server.env.example`).
 | `ALLOW_UNSAFE_POLL_RATE` | `false` | Permit exceeding the fair-usage limit |
 | `GTFS_STATIC_PATH` | bundled resource | Where the static bundle lives |
 | `GTFS_REFRESH_INTERVAL_HOURS` | `24` | How often the static bundle re-fetches itself (see below) |
+| `GTFS_UPDATE_CHECK_MINUTES` | `15` | How often to check whether TFI has republished the static zip, and refresh the bundle if so. `0` turns it off (see below) |
+| `GTFS_ZIP_URL` | TFI's `GTFS_Realtime.zip` | Where the static zip is downloaded from and checked |
 | `GTFS_MISMATCH_PERCENT` | `20` | Refresh the bundle early when at least this percent of live trip updates (100+ of them, 5 polls in a row) have no trip in it. About 9% is normal on a correct bundle; 1-100 |
 | `GTFSR_BASE_URL` | NTA v2 endpoint | Override for testing |
 | `NTFY_URL` | – | Push URL for a self-hosted [ntfy](https://ntfy.sh) topic. Blank disables alerting |
@@ -196,6 +198,14 @@ stops, routes and vehicle positions are unaffected (they resolve by route/stop i
 The server re-runs this same pipeline on its own every `GTFS_REFRESH_INTERVAL_HOURS` (default
 24, counted from the bundle file's age, so restarts don't delay it) and hot-swaps the result in, so this self-heals without a restart. It also refreshes early when the live feed has trips the bundle doesn't know for 5 polls in a row (at least `GTFS_MISMATCH_PERCENT` of 100+ trip updates; at most once per 6 hours); `/v1/status` shows `unmatchedTripUpdates` and `lastStaticRefreshEpochMs`. A failed refresh just
 logs (and pushes a `warn`-level alert if `NTFY_URL` is set) and keeps serving the old bundle.
+
+TFI republishes the zip several times a day, so the server also checks it every `GTFS_UPDATE_CHECK_MINUTES` (default 15) with a
+cheap `HEAD` request and refreshes as soon as its ETag changes. The ETag the bundle was built from is kept next to it as
+`<bundle>.etag` (written by `fetch-gtfs-data.sh` from the download's own headers), so it survives restarts. A check that gets no
+answer is retried 3 times, and after that the check backs off (15, 30, then 60 minutes) until one succeeds; a refresh that fails
+is retried the same way and leaves the old ETag in place. With no `.etag` file yet (first start after upgrading) the current
+version is recorded and nothing is refreshed. If the server sends no ETag the check does nothing. This sits alongside the
+age-based and mismatch refreshes above, which still run, so a stale bundle is bounded even if the check is off or failing.
 
 ### Running on a Raspberry Pi
 

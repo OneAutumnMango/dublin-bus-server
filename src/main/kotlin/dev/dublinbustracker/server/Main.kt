@@ -77,5 +77,6 @@ fun Application.configureServer(services: AppServices) {
     install(CallLogging)
     services.poller.start(this)
     services.staticDataRefresher.start(this)
+    services.gtfsUpdateWatcher?.start(this)
     routing { configureRoutes(services) }
 }
