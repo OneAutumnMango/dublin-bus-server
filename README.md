@@ -52,25 +52,42 @@ and JVM trust stores. See `certs/README.md`. Leave it empty on a normal network.
 
 ## Configuration
 
-All configuration is environment variables (see `server.env.example`).
+All configuration is environment variables (see `server.env.example`). A variable that is empty or blank counts as unset,
+so Compose and shell wrappers can pass `""` safely. An invalid value stops the server at startup with a message naming it.
 
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `GTFSR_API_KEY` | *required* | NTA key ([sign up](https://developer.nationaltransport.ie/signup)) |
-| `GTFSR_API_KEY_SECONDARY` | – | Optional second key, doubling the upstream budget |
-| `PORT` | `8080` | Listen port |
-| `FEEDS` | `TRIP_UPDATES,VEHICLES` | Which feeds to poll |
-| `POLL_INTERVAL_MS` | fastest safe value | Length of one poll cycle |
-| `HISTORY_DEPTH` | `30` | Snapshots retained per feed |
-| `ALLOW_UNSAFE_POLL_RATE` | `false` | Permit exceeding the fair-usage limit |
-| `GTFS_STATIC_PATH` | bundled resource | Where the static bundle lives |
-| `GTFS_REFRESH_INTERVAL_HOURS` | `24` | How often the static bundle re-fetches itself (see below) |
-| `GTFS_UPDATE_CHECK_MINUTES` | `15` | How often to check whether TFI has republished the static zip, and refresh the bundle if so. `0` turns it off (see below) |
-| `GTFS_ZIP_URL` | TFI's `GTFS_Realtime.zip` | Where the static zip is downloaded from and checked |
-| `GTFS_MISMATCH_PERCENT` | `20` | Refresh the bundle early when at least this percent of live trip updates (100+ of them, 5 polls in a row) have no trip in it. About 9% is normal on a correct bundle; 1-100 |
-| `GTFSR_BASE_URL` | NTA v2 endpoint | Override for testing |
-| `NTFY_URL` | – | Push URL for a self-hosted [ntfy](https://ntfy.sh) topic. Blank disables alerting |
-| `NTFY_LEVEL` | `info` | How much to push: `off`, `error`, `warn`, `info` (see below) |
+**Server**
+
+| Variable | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `GTFSR_API_KEY` | string | *required* | NTA key ([sign up](https://developer.nationaltransport.ie/signup)) |
+| `GTFSR_API_KEY_SECONDARY` | string | unset | Optional second key, doubling the upstream budget |
+| `GTFSR_BASE_URL` | URL | `https://api.nationaltransport.ie/gtfsr/v2` | NTA realtime endpoint; override for testing |
+| `PORT` | integer, 1-65535 | `8080` | Listen port |
+| `FEEDS` | comma-separated list of `TRIP_UPDATES`, `VEHICLES`, `COMBINED` | `TRIP_UPDATES,VEHICLES` | Which feeds to poll (see below) |
+| `POLL_INTERVAL_MS` | integer, > 0 (milliseconds) | `60000` x feeds / keys (fastest safe value) | Length of one poll cycle |
+| `ALLOW_UNSAFE_POLL_RATE` | boolean (`true` enables; anything else is false) | `false` | Without it, a `POLL_INTERVAL_MS` below the safe minimum stops the server at startup; with it, that is only a warning |
+| `HISTORY_DEPTH` | integer, >= 1 | `30` | Past snapshots of the Vehicles feed kept in memory (other feeds keep only their latest) |
+| `NTFY_URL` | URL | unset (alerting off) | Push URL for a self-hosted [ntfy](https://ntfy.sh) topic |
+| `NTFY_LEVEL` | `off`, `error`, `warn` or `info` (case-insensitive) | `info` | How much to push (see below) |
+
+**Static GTFS bundle** (see [Static GTFS bundle](#static-gtfs-bundle))
+
+| Variable | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `GTFS_STATIC_PATH` | file path | bundled resource (`/data/gtfs_static.json` in the Docker image) | Where the static bundle lives |
+| `GTFS_ZIP_URL` | URL | `https://www.transportforireland.ie/transitData/Data/GTFS_Realtime.zip` | Where the static zip is downloaded from and checked for republishes |
+| `GTFS_UPDATE_CHECK_MINUTES` | integer, >= 0 (minutes) | `15` | How often to check whether TFI has republished the zip, and refresh the bundle if so. `0` turns it off |
+| `GTFS_REFRESH_INTERVAL_HOURS` | integer, >= 1 (hours) | `24` | Age after which the bundle re-fetches itself regardless |
+| `GTFS_MISMATCH_PERCENT` | integer, 1-100 (percent) | `20` | Refresh the bundle early when at least this percent of live trip updates (100+ of them, 5 polls in a row) have no trip in it. About 9% is normal on a correct bundle |
+| `GTFS_AGENCY_PATTERN` | regex, matched case-insensitively against agency names | `Dublin Bus\|Bus.?Éireann\|Bus.?Eireann\|Go.?Ahead\|LUAS\|Irish Rail` | Which operators go into the bundle. Read by `fetch-gtfs-data.sh` |
+
+**Docker image and scripts** (not read by the server process itself)
+
+| Variable | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `REFRESH_GTFS_ON_START` | boolean (only exactly `true` enables) | `false` | Rebuild the bundle at container start instead of reusing the one in `/data` |
+| `JAVA_OPTS` | string of JVM flags | `-XX:+UseSerialGC -XX:MaxRAMPercentage=50` | JVM options for the server |
+| `TMPDIR` | directory path | `/tmp` | Where a bundle refresh puts its temporary files (~700 MB unpacked); see [Running on a Raspberry Pi](#running-on-a-raspberry-pi) |
 
 ### What it fetches
 
