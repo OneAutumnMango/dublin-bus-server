@@ -279,35 +279,35 @@ class ArrivalsService(
     ): Sequence<Arrival> {
         val today = Instant.ofEpochSecond(now).atZone(SCHEDULE_ZONE).toLocalDate()
         val horizon = now + SCHEDULED_LOOKAHEAD_SECONDS
+        val data = staticData.current
 
-        return staticData.current.scheduledCallsForStop(stopId).asSequence()
-            .filter { it.tripId !in excludeTripIds && (onlyTripIds == null || it.tripId in onlyTripIds) }
-            .mapNotNull { call ->
-                val trip = staticData.current.trip(call.tripId) ?: return@mapNotNull null
-                if (wantedRouteIds != null && trip.routeId !in wantedRouteIds) return@mapNotNull null
-
-                // Seconds-since-midnight can exceed 24h for a trip that runs past midnight but is
-                // still counted under the previous day's service, so a call might belong to
-                // either day - try both and take whichever lands in the window we care about.
-                val epoch = sequenceOf(today, today.minusDays(1))
-                    .filter { date -> staticData.current.isServiceActive(trip.serviceId, date) }
-                    .map { date -> serviceDayStart(date) + call.arrivalSecondsSinceMidnight }
-                    .filter { it in (now - SCHEDULED_PAST_GRACE_SECONDS)..horizon }
-                    .minOrNull() ?: return@mapNotNull null
-
-                Arrival(
-                    routeShortName = staticData.current.routeShortName(trip.routeId),
-                    mode = staticData.current.routeMode(trip.routeId),
-                    destination = trip.headsign,
-                    dueMinutes = ((epoch - now) / 60).toInt().coerceAtLeast(0),
-                    isRealtime = false,
-                    tripId = call.tripId,
-                    routeId = trip.routeId,
-                    stopId = stopId,
-                    expectedEpochSeconds = epoch,
-                    scheduledEpochSeconds = epoch,
-                )
-            }
+        // Seconds-since-midnight can exceed 24h for a trip that runs past midnight but is still counted
+        // under the previous day's service, so a call might belong to either day. Each day's window is
+        // a slice of the time-sorted calls (the two slices are ~a day apart, so a call is in at most one,
+        // and today's come first), rather than a scan of every call at the stop.
+        return sequenceOf(today, today.minusDays(1)).flatMap { date ->
+            val dayStart = serviceDayStart(date)
+            data.scheduledCallsBetween(stopId, now - SCHEDULED_PAST_GRACE_SECONDS - dayStart, horizon - dayStart).asSequence()
+                .filter { it.tripId !in excludeTripIds && (onlyTripIds == null || it.tripId in onlyTripIds) }
+                .mapNotNull { call ->
+                    val trip = data.trip(call.tripId) ?: return@mapNotNull null
+                    if (wantedRouteIds != null && trip.routeId !in wantedRouteIds) return@mapNotNull null
+                    if (!data.isServiceActive(trip.serviceId, date)) return@mapNotNull null
+                    val epoch = dayStart + call.arrivalSecondsSinceMidnight
+                    Arrival(
+                        routeShortName = data.routeShortName(trip.routeId),
+                        mode = data.routeMode(trip.routeId),
+                        destination = trip.headsign,
+                        dueMinutes = ((epoch - now) / 60).toInt().coerceAtLeast(0),
+                        isRealtime = false,
+                        tripId = call.tripId,
+                        routeId = trip.routeId,
+                        stopId = stopId,
+                        expectedEpochSeconds = epoch,
+                        scheduledEpochSeconds = epoch,
+                    )
+                }
+        }
     }
 
     private fun arrivalsFrom(

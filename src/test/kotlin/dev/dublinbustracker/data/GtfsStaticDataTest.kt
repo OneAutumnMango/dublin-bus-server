@@ -128,6 +128,25 @@ class GtfsStaticDataTest {
     }
 
     @Test
+    fun `scheduledCallsBetween matches a plain filter, for sorted and unsorted stops`() {
+        val rnd = java.util.Random(7)
+        val sortedSecs = List(500) { rnd.nextInt(100_000) }.sorted()
+        val unsortedSecs = sortedSecs.shuffled(rnd)
+        fun calls(secs: List<Int>) = secs.mapIndexed { i, s -> """{"t":"t$i","s":$s}""" }.joinToString(",")
+        val bundle = GtfsStaticData.parse(
+            """{"version":3,"stops":[],"stopSchedule":{"sorted":[${calls(sortedSecs)}],"unsorted":[${calls(unsortedSecs)}],"empty":[]}}""",
+        )
+        repeat(200) {
+            val from = rnd.nextInt(130_000) - 20_000L
+            val to = from + rnd.nextInt(10_000)
+            for (stop in listOf("sorted", "unsorted", "empty", "nostop")) {
+                val expected = bundle.scheduledCallsForStop(stop).filter { it.arrivalSecondsSinceMidnight in from..to }
+                assertEquals(expected, bundle.scheduledCallsBetween(stop, from, to), "$stop $from..$to")
+            }
+        }
+    }
+
+    @Test
     fun `scheduled calls of the same trip share one trip id string`() {
         val bundle = GtfsStaticData.parse(
             """{"version":3,"stops":[],"stopSchedule":{"s1":[{"t":"t1","s":1}],"s2":[{"t":"t1","s":2}]}}""",

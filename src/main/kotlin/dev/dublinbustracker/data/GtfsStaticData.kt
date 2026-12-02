@@ -93,6 +93,27 @@ class StopCalls(private val tripIds: Array<String>, private val seconds: IntArra
     override val size: Int get() = seconds.size
     override fun get(index: Int) = ScheduledCall(tripIds[index], seconds[index])
 
+    // The bundle sorts calls by time; checked once rather than trusted, so a hand-made bundle just scans.
+    private val sorted = (1 until seconds.size).none { seconds[it] < seconds[it - 1] }
+
+    /** The calls with [fromSeconds] <= time <= [toSeconds]: a binary search when sorted, so a request pays for its window, not the whole day. */
+    fun between(fromSeconds: Long, toSeconds: Long): List<ScheduledCall> {
+        if (!sorted) return filter { it.arrivalSecondsSinceMidnight in fromSeconds..toSeconds }
+        val lo = firstAtLeast(fromSeconds)
+        val hi = firstAtLeast(toSeconds + 1)
+        return if (lo >= hi) emptyList() else subList(lo, hi)
+    }
+
+    private fun firstAtLeast(target: Long): Int {
+        var lo = 0
+        var hi = seconds.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (seconds[mid] < target) lo = mid + 1 else hi = mid
+        }
+        return lo
+    }
+
     /** Positions of each trip's calls, for [GtfsStaticData.scheduledCallsForTripAtStop]. */
     internal fun positionsByTrip(): Map<String, IntArray> =
         indices.groupBy { tripIds[it] }.mapValues { it.value.toIntArray() }
@@ -180,6 +201,10 @@ class GtfsStaticData private constructor(
 
     /** A trip's scheduled calls at this stop, sorted by time, for the "not live yet" fallback. */
     fun scheduledCallsForStop(stopId: String): List<ScheduledCall> = stopSchedule[stopId] ?: emptyList()
+
+    /** A stop's scheduled calls whose time of day is within [fromSeconds]..[toSeconds] (inclusive), still sorted by time. */
+    fun scheduledCallsBetween(stopId: String, fromSeconds: Long, toSeconds: Long): List<ScheduledCall> =
+        stopSchedule[stopId]?.between(fromSeconds, toSeconds) ?: emptyList()
 
     /** The same calls, grouped by trip id; built per stop on first use so a trip's lookup isn't a scan of the whole stop. */
     fun scheduledCallsForTripAtStop(stopId: String, tripId: String): List<ScheduledCall> {
